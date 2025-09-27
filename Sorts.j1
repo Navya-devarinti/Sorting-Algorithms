@@ -1,0 +1,315 @@
+
+using CSV
+using DataFrames
+using Dates
+using Statistics
+
+mutable struct Node
+    data::Dict{String, Any}
+    prev::Union{Node, Nothing}
+    next::Union{Node, Nothing}
+    
+    function Node(data::Dict{String, Any})
+        new(data, nothing, nothing)
+    end
+end
+
+mutable struct LinkedList
+    head::Union{Node, Nothing}
+    tail::Union{Node, Nothing}
+    size::Int
+    
+    function LinkedList()
+        new(nothing, nothing, 0)
+    end
+end
+
+function append!(list::LinkedList, data::Dict{String, Any})
+    new_node = Node(data)
+    
+    if list.head === nothing
+        list.head = new_node
+        list.tail = new_node
+    else
+        new_node.prev = list.tail
+        list.tail.next = new_node
+        list.tail = new_node
+    end
+    list.size += 1
+end
+
+function bubble_sort!(list::LinkedList, key::String)
+    if list.head === nothing || list.head.next === nothing
+        return
+    end
+    
+    swapped = true
+    while swapped
+        swapped = false
+        current = list.head
+        
+        while current !== nothing && current.next !== nothing
+            if current.data[key] > current.next.data[key]
+                current.data, current.next.data = current.next.data, current.data
+                swapped = true
+            end
+            current = current.next
+        end
+    end
+end
+
+function insertion_sort!(list::LinkedList, key::String)
+    if list.head === nothing || list.head.next === nothing
+        return
+    end
+    
+    sorted_list = nothing
+    current = list.head
+    
+    while current !== nothing
+        next_node = current.next
+        sorted_list = sorted_insert(sorted_list, current, key)
+        current = next_node
+    end
+    
+    list.head = sorted_list
+    list.tail = sorted_list
+    while list.tail !== nothing && list.tail.next !== nothing
+        list.tail = list.tail.next
+    end
+end
+
+function sorted_insert(head::Union{Node, Nothing}, new_node::Node, key::String)::Node
+    if head === nothing
+        new_node.next = nothing
+        new_node.prev = nothing
+        return new_node
+    end
+    
+    if head.data[key] >= new_node.data[key]
+        new_node.next = head
+        new_node.prev = nothing
+        head.prev = new_node
+        return new_node
+    end
+    
+    current = head
+    while current.next !== nothing && current.next.data[key] < new_node.data[key]
+        current = current.next
+    end
+    
+    new_node.next = current.next
+    new_node.prev = current
+    
+    if current.next !== nothing
+        current.next.prev = new_node
+    end
+    current.next = new_node
+    
+    return head
+end
+
+function export_to_csv_recursive(list::LinkedList, filename::String, 
+                                current::Union{Node, Nothing}=nothing, 
+                                first_call::Bool=true)
+    if first_call
+        if list.head === nothing
+            return
+        end
+        
+        open(filename, "w") do f
+            if list.head.data !== nothing
+                headers = collect(keys(list.head.data))
+                write(f, join(headers, ",") * "\n")
+            end
+        end
+        export_to_csv_recursive(list, filename, list.head, false)
+        return
+    end
+    
+    if current !== nothing
+        open(filename, "a") do f
+            # FIXED: Properly extract values from dictionary
+            row_values = []
+            for key in collect(keys(current.data))
+                push!(row_values, current.data[key])
+            end
+            write(f, join(row_values, ",") * "\n")
+        end
+        export_to_csv_recursive(list, filename, current.next, false)
+    end
+end
+
+function get_cpu_usage()
+    try
+        stat = read("/proc/stat", String)
+        lines = split(stat, "\n")
+        cpu_line = split(lines[1])
+        total_time = sum(parse(Int, cpu_line[i]) for i in 2:length(cpu_line))
+        idle_time = parse(Int, cpu_line[5])
+        return 100.0 * (1.0 - idle_time / total_time)
+    catch e
+        return 0.0
+    end
+end
+
+function get_memory_usage()
+    try
+        status = read("/proc/self/status", String)
+        for line in split(status, "\n")
+            if startswith(line, "VmRSS:")
+                parts = split(line)
+                return parse(Int, parts[2]) / 1024.0
+            end
+        end
+        return 0.0
+    catch e
+        return 0.0
+    end
+end
+
+function measure_sort_performance(sort_func::Function, linked_list::LinkedList, 
+                                key::String, sort_name::String)
+    println("\n--- $sort_name Performance Measurement ---")
+    
+    initial_memory = get_memory_usage()
+    
+    start_time = time()
+    start_cpu_time = time()
+    
+    cpu_usages = Float64[]
+    for i in 1:10
+        push!(cpu_usages, get_cpu_usage())
+        sleep(0.05)
+    end
+    
+    sort_func(linked_list, key)
+    
+    end_cpu_time = time()
+    end_time = time()
+    final_memory = get_memory_usage()
+    
+    real_time = end_time - start_time
+    cpu_time = end_cpu_time - start_cpu_time
+    avg_cpu_usage = isempty(cpu_usages) ? 0.0 : mean(cpu_usages)
+    max_cpu_usage = isempty(cpu_usages) ? 0.0 : maximum(cpu_usages)
+    memory_used = final_memory - initial_memory
+    
+    println("Real time: $(round(real_time, digits=4)) seconds")
+    println("CPU time: $(round(cpu_time, digits=4)) seconds")
+    println("Average CPU usage: $(round(avg_cpu_usage, digits=2))%")
+    println("Maximum CPU usage: $(round(max_cpu_usage, digits=2))%")
+    println("Memory used: $(round(memory_used, digits=2)) MB")
+    
+    return Dict(
+        "real_time" => real_time,
+        "cpu_time" => cpu_time,
+        "avg_cpu_usage" => avg_cpu_usage,
+        "max_cpu_usage" => max_cpu_usage,
+        "memory_used" => memory_used
+    )
+end
+
+function load_csv_to_linkedlist(filename::String)::LinkedList
+    linked_list = LinkedList()
+    
+    try
+        df = CSV.File(filename) |> DataFrame
+        for row in eachrow(df)
+            data_dict = Dict{String, Any}()
+            for (col, val) in pairs(row)
+                data_dict[string(col)] = val
+            end
+            append!(linked_list, data_dict)
+        end
+        println("Loaded $(linked_list.size) records from $filename")
+    catch e
+        println("Error loading file $filename: $e")
+        exit(1)
+    end
+    
+    return linked_list
+end
+
+function run_linux_performance_commands()
+    println("\n=== SYSTEM PERFORMANCE MONITORING ===")
+    
+    println("\n--- CPU Usage (3 samples, 1 second apart) ---")
+    for i in 1:3
+        cpu_percent = get_cpu_usage()
+        println("Sample $i: CPU Usage: $(round(cpu_percent, digits=2))%")
+        sleep(1)
+    end
+    
+    println("\n--- Memory Usage ---")
+    memory_used = get_memory_usage()
+    println("Current process memory: $(round(memory_used, digits=2)) MB")
+end
+
+function main()
+    csv_file = "student-data.csv"
+    if !isfile(csv_file)
+        println("Please download student-data.csv to the current directory")
+        println("URL: https://www.kaggle.com/datasets/kellygakii/student-data-csv")
+        return
+    end
+    
+    println("Loading data into memory database...")
+    original_list = load_csv_to_linkedlist(csv_file)
+    
+    sort_key = "age"
+    
+    linked_list_bubble = load_csv_to_linkedlist(csv_file)
+    linked_list_insertion = load_csv_to_linkedlist(csv_file)
+    
+    bubble_results = measure_sort_performance(
+        bubble_sort!, 
+        linked_list_bubble, sort_key, "Bubble Sort"
+    )
+    
+    export_to_csv_recursive(linked_list_bubble, "bubble_sorted_julia.csv")
+    println("Bubble sorted data exported to bubble_sorted_julia.csv")
+    
+    insertion_results = measure_sort_performance(
+        insertion_sort!, 
+        linked_list_insertion, sort_key, "Insertion Sort"
+    )
+    
+    export_to_csv_recursive(linked_list_insertion, "insertion_sorted_julia.csv")
+    println("Insertion sorted data exported to insertion_sorted_julia.csv")
+    
+    println("\n" * "="^50)
+    println("PERFORMANCE COMPARISON")
+    println("="^50)
+    
+    println("\nBubble Sort Results:")
+    println("  Time: $(round(bubble_results["real_time"], digits=4))s (Real), $(round(bubble_results["cpu_time"], digits=4))s (CPU)")
+    println("  CPU Usage: $(round(bubble_results["avg_cpu_usage"], digits=2))% (Avg), $(round(bubble_results["max_cpu_usage"], digits=2))% (Max)")
+    println("  Memory: $(round(bubble_results["memory_used"], digits=2))MB")
+    
+    println("\nInsertion Sort Results:")
+    println("  Time: $(round(insertion_results["real_time"], digits=4))s (Real), $(round(insertion_results["cpu_time"], digits=4))s (CPU)")
+    println("  CPU Usage: $(round(insertion_results["avg_cpu_usage"], digits=2))% (Avg), $(round(insertion_results["max_cpu_usage"], digits=2))% (Max)")
+    println("  Memory: $(round(insertion_results["memory_used"], digits=2))MB")
+    
+    println("\nComparison:")
+    time_diff = insertion_results["real_time"] - bubble_results["real_time"]
+    if time_diff > 0
+        println("  Bubble Sort was $(round(time_diff, digits=4))s faster")
+    else
+        println("  Insertion Sort was $(round(-time_diff, digits=4))s faster")
+    end
+    
+    cpu_diff = insertion_results["avg_cpu_usage"] - bubble_results["avg_cpu_usage"]
+    if cpu_diff > 0
+        println("  Bubble Sort used $(round(cpu_diff, digits=2))% less CPU on average")
+    else
+        println("  Insertion Sort used $(round(-cpu_diff, digits=2))% less CPU on average")
+    end
+    
+    run_linux_performance_commands()
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end
